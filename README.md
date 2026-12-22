@@ -37,7 +37,8 @@ git push origin v0.2.0
 
 O workflow valida que a tag coincide com `version` no `Cargo.toml`, compila,
 empacota, gera os checksums e cria a release. Tags com sufixo, como
-`v0.3.0-rc.1`, são publicadas como pré-release.
+`v0.3.0-rc.1`, são publicadas como pré-release. Uma tag existente também pode
+ser reprocessada em **Actions → Release → Run workflow**.
 
 ## Server e Client no mesmo repositório
 

@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag existente para publicar (ex: v0.2.0)"
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -14,6 +20,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   validate:
@@ -22,13 +29,15 @@ jobs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
       - name: Validate tag and Cargo version
         id: version
         shell: bash
         run: |
           set -euo pipefail
           version=$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)
-          tag="$GITHUB_REF_NAME"
+          tag="$RELEASE_TAG"
 
           if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
               echo "invalid release tag: $tag" >&2
@@ -64,6 +73,8 @@ jobs:
             cross: true
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -87,7 +98,7 @@ jobs:
       - name: Package release archive
         run: >-
           bash scripts/package-release.sh
-          "${{ github.ref_name }}"
+          "$RELEASE_TAG"
           "${{ matrix.target }}"
           "${{ matrix.archive }}"
           "$PWD/dist"
@@ -104,6 +115,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ env.RELEASE_TAG }}
           fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
@@ -155,11 +167,12 @@ jobs:
           cat release-notes.md
       - uses: softprops/action-gh-release@v2
         with:
-          name: Valley Remote ${{ github.ref_name }}
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: Valley Remote ${{ env.RELEASE_TAG }}
           body_path: release-notes.md
           generate_release_notes: true
           files: |
             dist/*.tar.gz
             dist/SHA256SUMS
           fail_on_unmatched_files: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
