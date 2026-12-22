@@ -5,8 +5,9 @@ use opaque_ke::{
     RegistrationRequest, ServerLogin, ServerLoginParameters, ServerRegistration, ServerSetup,
     TripleDh,
 };
-use rand::rngs::OsRng;
-use sha2::Sha512;
+use rand10::rand_core::UnwrapErr;
+use rand10::rngs::SysRng;
+use sha2_11::Sha512;
 
 pub const SHARED_PASSWORD_IDENTIFIER: &[u8] = b"valley-remote-v3-shared-password";
 
@@ -15,7 +16,7 @@ pub struct ValleyCipherSuite;
 impl CipherSuite for ValleyCipherSuite {
     type OprfCs = opaque_ke::Ristretto255;
     type KeyExchange = TripleDh<opaque_ke::Ristretto255, Sha512>;
-    type Ksf = argon2::Argon2<'static>;
+    type Ksf = opaque_ke::argon2::Argon2<'static>;
 }
 
 pub type Cs = ValleyCipherSuite;
@@ -28,7 +29,7 @@ fn identifiers(client: &[u8]) -> Identifiers<'_> {
 }
 
 pub fn new_server_setup() -> Vec<u8> {
-    let mut rng = OsRng;
+    let mut rng = UnwrapErr(SysRng);
     ServerSetup::<Cs>::new(&mut rng).serialize().to_vec()
 }
 
@@ -41,12 +42,12 @@ pub fn register_password(
     identifier: &[u8],
     password: &str,
 ) -> Result<Vec<u8>> {
-    let mut rng = OsRng;
+    let mut rng = UnwrapErr(SysRng);
     let client_start = ClientRegistration::<Cs>::start(&mut rng, password.as_bytes())
         .context("start OPAQUE registration")?;
     let server_start = ServerRegistration::<Cs>::start(setup, client_start.message, identifier)
         .context("server OPAQUE registration")?;
-    let ksf = argon2::Argon2::default();
+    let ksf = opaque_ke::argon2::Argon2::default();
     let client_finish = client_start
         .state
         .finish(
@@ -67,7 +68,7 @@ pub struct ClientLoginStart {
 }
 
 pub fn client_login_start(password: &str) -> Result<ClientLoginStart> {
-    let mut rng = OsRng;
+    let mut rng = UnwrapErr(SysRng);
     let start =
         ClientLogin::<Cs>::start(&mut rng, password.as_bytes()).context("start OPAQUE login")?;
     Ok(ClientLoginStart {
@@ -87,10 +88,10 @@ pub fn client_login_finish(
     server_message: &[u8],
     identifier: &[u8],
 ) -> Result<ClientLoginFinish> {
-    let mut rng = OsRng;
+    let mut rng = UnwrapErr(SysRng);
     let response = opaque_ke::CredentialResponse::<Cs>::deserialize(server_message)
         .context("deserialize OPAQUE credential response")?;
-    let ksf = argon2::Argon2::default();
+    let ksf = opaque_ke::argon2::Argon2::default();
     let finish = state
         .finish(
             &mut rng,
@@ -120,7 +121,7 @@ pub fn server_login_start(
     request_message: &[u8],
     identifier: &[u8],
 ) -> Result<ServerLoginStart> {
-    let mut rng = OsRng;
+    let mut rng = UnwrapErr(SysRng);
     let request = CredentialRequest::<Cs>::deserialize(request_message)
         .context("deserialize OPAQUE credential request")?;
     let registration = match registration {

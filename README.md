@@ -4,7 +4,7 @@
 
 O nome público do projeto é **Valley Remote** e o repositório recomendado no GitHub é **`valley-remote`** em `VALLEY-STUDIOS`. Server e Client vivem no mesmo crate/repositório; a separação é feita pelos binários `valley-server` e `valley-client`.
 
-Versão atual: **v0.3.0**, protocolo **v3**.
+Versão atual: **v0.3.1**, protocolo **v3**.
 
 ## Por que existe
 
@@ -94,7 +94,7 @@ O payload SSH do usuário final é transportado por streams TLS/yamux e pelo SSH
 ## Segurança
 
 - TLS 1.3 com ALPN `valley-remote/3` e certificado self-signed fixado por TOFU na primeira conexão.
-- OPAQUE com `opaque-ke` 4.0 para a senha compartilhada inicial; nunca há fallback silencioso para v2.
+- OPAQUE com `opaque-ke` 5.0.0-pre.0 fixado para a senha compartilhada inicial; a linha usa as dependências RustCrypto atuais e nunca faz fallback silencioso para v2.
 - Autorização de reconexão Ed25519 com challenge-response e nonces dos dois lados.
 - Rate limiting no túnel, no gateway por IP e por conta/ID, com backoff de reconnect e jitter.
 - IDs são identificadores, não credenciais. Não são reutilizados enquanto a autorização anterior for válida.
@@ -137,7 +137,7 @@ O unit `valley-sshd.service` usa `BindPaths` para montar `/etc/valley/pam.d/vall
 
 ### Build
 
-Requisitos de build: Rust 1.85+, Linux, OpenSSH, `libpam0g-dev` e um compilador C.
+Requisitos de build: Rust 1.89+, Linux, OpenSSH, `libpam0g-dev` e um compilador C.
 
 ```bash
 cargo build --release
@@ -298,7 +298,7 @@ Na aba **Releases** do GitHub, abra a versão desejada, baixe o `.tar.gz` da pla
 sha256sum -c SHA256SUMS
 ```
 
-As releases anteriores, incluindo `v0.2.0`, permanecem disponíveis para consulta e download. O protocolo v3 não usa v2 como fallback.
+As releases anteriores, incluindo `v0.3.0` e `v0.2.0`, permanecem disponíveis para consulta e download. O protocolo v3 não usa v2 como fallback.
 
 ## Migração v2 → v3
 
@@ -320,6 +320,7 @@ cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 cargo build
+cargo audit
 make -C pam clean all
 bash scripts/e2e-v3.sh
 ```
@@ -347,6 +348,7 @@ O `sshd` isolado do teste usa PAM Valley real, host key própria e bind mount te
 - O Client precisa de um `sshd` Valley dedicado e de um PAM stack instalado; ele não reutiliza a senha Linux.
 - O `valley-sshd` precisa de privilégios do OpenSSH para trocar de usuário; o processo de rede do `valley-client` não recebe shell root geral.
 - A UI administrativa é local e intencionalmente não é uma API remota.
+- `cargo audit` não encontra vulnerabilidades conhecidas; o único aviso residual é `chrono` não mantido, trazido transitivamente por `russh-util`. Não há upgrade disponível dentro da versão atual de `russh`, e o Valley não usa `chrono` diretamente.
 
 ## Licença
 

@@ -3,7 +3,8 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, WebPkiSupportedAlgorithms};
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, Error as RustlsError, SignatureScheme};
 use sha2::{Digest, Sha256};
 use tokio_rustls::rustls::client::ClientConfig;
@@ -44,12 +45,10 @@ pub fn generate_self_signed() -> Result<GeneratedTls> {
 
 #[allow(deprecated)]
 pub fn server_config(cert_pem: &str, key_pem: &str) -> Result<ServerConfig> {
-    let certs = rustls_pemfile::certs(&mut cert_pem.as_bytes())
+    let certs = CertificateDer::pem_slice_iter(cert_pem.as_bytes())
         .collect::<std::result::Result<Vec<_>, _>>()
         .context("parse TLS certificate")?;
-    let key = rustls_pemfile::private_key(&mut key_pem.as_bytes())
-        .context("parse TLS key")?
-        .context("TLS key missing")?;
+    let key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes()).context("parse TLS key")?;
     let mut config = ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(certs, key)
@@ -139,7 +138,7 @@ pub fn fingerprint_from_hex(value: &str) -> Result<[u8; 32]> {
 }
 
 pub fn fingerprint_from_pem(cert_pem: &str) -> Result<CertificateFingerprint> {
-    let certs = rustls_pemfile::certs(&mut cert_pem.as_bytes())
+    let certs = CertificateDer::pem_slice_iter(cert_pem.as_bytes())
         .collect::<std::result::Result<Vec<_>, _>>()
         .context("parse TLS certificate")?;
     let cert = certs.first().context("TLS certificate is empty")?;
