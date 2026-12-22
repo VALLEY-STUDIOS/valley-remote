@@ -66,6 +66,26 @@ fn default_max_connections_per_share() -> usize {
     10
 }
 
+fn default_metrics_bind() -> String {
+    "127.0.0.1".to_string()
+}
+
+fn default_metrics_port() -> u16 {
+    9090
+}
+
+fn default_enrollment_token_ttl() -> u64 {
+    86_400
+}
+
+fn default_rate_limit_per_ip() -> u64 {
+    60
+}
+
+fn default_device_cert_validity_days() -> u64 {
+    365
+}
+
 fn default_log_level() -> String {
     "info".to_string()
 }
@@ -110,6 +130,7 @@ pub struct ServerConfig {
     pub state: StateSection,
     pub security: ServerSecuritySection,
     pub tls: ServerTlsSection,
+    pub metrics: MetricsSection,
     pub logging: LoggingSection,
 }
 
@@ -171,6 +192,10 @@ pub struct ServerSecuritySection {
     pub max_connections_per_share: usize,
     pub allow_public_gateway: bool,
     pub allow_root: bool,
+    pub allow_token_auth: bool,
+    pub enrollment_token_ttl_secs: u64,
+    pub device_cert_validity_days: u64,
+    pub max_connection_attempts_per_ip_per_minute: u64,
 }
 
 impl Default for ServerSecuritySection {
@@ -183,6 +208,28 @@ impl Default for ServerSecuritySection {
             max_connections_per_share: default_max_connections_per_share(),
             allow_public_gateway: false,
             allow_root: false,
+            allow_token_auth: true,
+            enrollment_token_ttl_secs: default_enrollment_token_ttl(),
+            device_cert_validity_days: default_device_cert_validity_days(),
+            max_connection_attempts_per_ip_per_minute: default_rate_limit_per_ip(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MetricsSection {
+    pub enabled: bool,
+    pub bind: String,
+    pub port: u16,
+}
+
+impl Default for MetricsSection {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            bind: default_metrics_bind(),
+            port: default_metrics_port(),
         }
     }
 }
@@ -283,6 +330,20 @@ impl ServerConfig {
                 "gateway.bind must be loopback unless security.allow_public_gateway = true"
             );
         }
+        if self.security.enrollment_token_ttl_secs == 0 {
+            anyhow::bail!("security.enrollment_token_ttl_secs must be greater than zero");
+        }
+        if self.security.device_cert_validity_days == 0 {
+            anyhow::bail!("security.device_cert_validity_days must be greater than zero");
+        }
+        if self.metrics.enabled {
+            if self.metrics.bind.trim().is_empty() {
+                anyhow::bail!("metrics.bind must not be empty when metrics are enabled");
+            }
+            if self.metrics.port == 0 {
+                anyhow::bail!("metrics.port must be greater than zero when metrics are enabled");
+            }
+        }
         Ok(())
     }
 
@@ -292,6 +353,10 @@ impl ServerConfig {
 
     pub fn devices_path(&self) -> PathBuf {
         self.state.dir.join("devices.json")
+    }
+
+    pub fn ca_key_path(&self) -> PathBuf {
+        self.state.dir.join("ca-key.pem")
     }
 
     pub fn prepare_state_dir(&self) -> Result<()> {
@@ -305,6 +370,8 @@ pub struct ClientConfig {
     pub server: ClientServerSection,
     pub auth: AuthSection,
     pub share: ShareSection,
+    #[serde(default)]
+    pub shares: Vec<ShareSection>,
     pub reconnect: ReconnectSection,
     pub heartbeat_interval_secs: u64,
     pub logging: LoggingSection,
@@ -316,6 +383,7 @@ impl Default for ClientConfig {
             server: ClientServerSection::default(),
             auth: AuthSection::default(),
             share: ShareSection::default(),
+            shares: Vec::new(),
             reconnect: ReconnectSection::default(),
             heartbeat_interval_secs: default_heartbeat_interval(),
             logging: LoggingSection::default(),
@@ -348,6 +416,8 @@ impl Default for ClientServerSection {
 pub struct AuthSection {
     pub device_id: String,
     pub token_file: PathBuf,
+    pub device_cert: Option<PathBuf>,
+    pub device_key: Option<PathBuf>,
 }
 
 impl Default for AuthSection {
@@ -355,6 +425,8 @@ impl Default for AuthSection {
         Self {
             device_id: default_device_id(),
             token_file: default_token_file(),
+            device_cert: None,
+            device_key: None,
         }
     }
 }
@@ -399,6 +471,12 @@ impl Default for ReconnectSection {
 
 impl ClientConfig {
     pub fn load(path: &Path) -> Result<Self> {
+        let config = Self::load_raw(path)?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    pub fn load_raw(path: &Path) -> Result<Self> {
         let raw = fs::read_to_string(path)
             .with_context(|| format!("failed to read config {}", path.display()))?;
         let mut config: Self = toml::from_str(&raw)
@@ -406,7 +484,12 @@ impl ClientConfig {
         let base = path.parent().unwrap_or_else(|| Path::new("."));
         config.server.ca_cert = resolve_path(base, &config.server.ca_cert);
         config.auth.token_file = resolve_path(base, &config.auth.token_file);
-        config.validate()?;
+        if let Some(path) = &config.auth.device_cert {
+            config.auth.device_cert = Some(resolve_path(base, path));
+        }
+        if let Some(path) = &config.auth.device_key {
+            config.auth.device_key = Some(resolve_path(base, path));
+        }
         Ok(config)
     }
 
@@ -429,15 +512,20 @@ impl ClientConfig {
         if self.auth.device_id.trim().is_empty() {
             anyhow::bail!("auth.device_id must not be empty");
         }
-        if self.share.user.trim().is_empty() {
-            anyhow::bail!("share.user must not be empty");
+        if self.auth.device_cert.is_some() != self.auth.device_key.is_some() {
+            anyhow::bail!("auth.device_cert and auth.device_key must be set together");
         }
-        if self.share.user == "root" && !self.share.allow_root {
-            anyhow::bail!("refusing to share root; set share.allow_root = true to override");
-        }
-        let (_, local_port) = crate::util::parse_host_port(&self.share.local_sshd)?;
-        if local_port == 0 {
-            anyhow::bail!("share.local_sshd port must be greater than zero");
+        for share in self.effective_shares() {
+            if share.user.trim().is_empty() {
+                anyhow::bail!("share.user must not be empty");
+            }
+            if share.user == "root" && !share.allow_root {
+                anyhow::bail!("refusing to share root; set share.allow_root = true to override");
+            }
+            let (_, local_port) = crate::util::parse_host_port(&share.local_sshd)?;
+            if local_port == 0 {
+                anyhow::bail!("share.local_sshd port must be greater than zero");
+            }
         }
         if self.reconnect.initial_backoff_ms == 0
             || self.reconnect.max_backoff_ms < self.reconnect.initial_backoff_ms
@@ -448,6 +536,14 @@ impl ClientConfig {
             anyhow::bail!("heartbeat_interval_secs must be greater than zero");
         }
         Ok(())
+    }
+
+    pub fn effective_shares(&self) -> Vec<ShareSection> {
+        if self.shares.is_empty() {
+            vec![self.share.clone()]
+        } else {
+            self.shares.clone()
+        }
     }
 }
 
@@ -489,5 +585,37 @@ mod tests {
         let mut config = ClientConfig::default();
         config.share.user = "root".to_string();
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn validates_multiple_shares() {
+        let config = ClientConfig {
+            shares: vec![
+                ShareSection {
+                    user: "reizon".to_string(),
+                    local_sshd: "127.0.0.1:2222".to_string(),
+                    name: "one".to_string(),
+                    allow_root: false,
+                },
+                ShareSection {
+                    user: "reizon".to_string(),
+                    local_sshd: "127.0.0.1:2223".to_string(),
+                    name: "two".to_string(),
+                    allow_root: false,
+                },
+            ],
+            ..ClientConfig::default()
+        };
+        config.validate().unwrap();
+        assert_eq!(config.effective_shares().len(), 2);
+    }
+
+    #[test]
+    fn requires_device_cert_and_key_together() {
+        let mut config = ClientConfig::default();
+        config.auth.device_cert = Some(PathBuf::from("device.pem"));
+        assert!(config.validate().is_err());
+        config.auth.device_key = Some(PathBuf::from("device-key.pem"));
+        config.validate().unwrap();
     }
 }

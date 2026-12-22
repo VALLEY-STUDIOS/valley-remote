@@ -36,6 +36,8 @@ enum Command {
     Status,
     /// List active shares.
     Connections,
+    /// Print Prometheus metrics from the running server.
+    Metrics,
     /// Revoke one share by id.
     Revoke { id: String },
     /// Stop a running server through the control socket.
@@ -144,6 +146,18 @@ async fn real_main() -> Result<()> {
                 other => anyhow::bail!("unexpected control response: {other:?}"),
             }
         }
+        Command::Metrics => {
+            let config = ServerConfig::load(&cli.config)?;
+            let response =
+                control::request(&config.control_socket(), &ControlRequest::Metrics).await?;
+            match response {
+                ControlResponse::Metrics { text } => {
+                    print!("{text}");
+                    Ok(())
+                }
+                other => anyhow::bail!("unexpected control response: {other:?}"),
+            }
+        }
         Command::Revoke { id } => {
             let config = ServerConfig::load(&cli.config)?;
             let response =
@@ -160,7 +174,15 @@ async fn real_main() -> Result<()> {
             let config = ServerConfig::load(&cli.config)?;
             let (device_id, token) = server::enroll(&config, device_id).await?;
             println!("Device ID: {device_id}");
-            println!("Device token (shown once): {token}");
+            println!("Enrollment token (shown once): {token}");
+            println!(
+                "Token TTL: {} seconds",
+                config.security.enrollment_token_ttl_secs
+            );
+            println!(
+                "On the client: valley-client enroll --host {} --port {} --device-id {} --token <token> --ca-cert ca.pem",
+                config.server.bind, config.server.port, device_id
+            );
             Ok(())
         }
         Command::Devices => {
@@ -169,9 +191,26 @@ async fn real_main() -> Result<()> {
             if devices.is_empty() {
                 println!("No enrolled devices.");
             } else {
-                println!("{:<32} {:<20}", "ID", "CREATED_AT_EPOCH");
+                println!(
+                    "{:<32} {:<20} {:<18} {:<18}",
+                    "ID", "CREATED_AT_EPOCH", "AUTH", "CERT_EXPIRES_AT"
+                );
                 for device in devices {
-                    println!("{:<32} {:<20}", device.id, device.created_at_secs);
+                    let auth = if device.cert_fingerprint.is_some() {
+                        "mtls"
+                    } else if device.enrollment_only {
+                        "enrollment"
+                    } else {
+                        "token"
+                    };
+                    let expires = device
+                        .cert_expires_at_secs
+                        .map(|value| value.to_string())
+                        .unwrap_or_else(|| "-".to_string());
+                    println!(
+                        "{:<32} {:<20} {:<18} {:<18}",
+                        device.id, device.created_at_secs, auth, expires
+                    );
                 }
             }
             Ok(())

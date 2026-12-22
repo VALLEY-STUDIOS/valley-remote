@@ -2,7 +2,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 
 use anyhow::Result;
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
@@ -17,10 +17,10 @@ use valley_remote::VERSION;
 #[command(name = "valley-client", version = VERSION, about = "Valley Remote client")]
 struct Cli {
     /// Server host, optionally with :port.
-    #[arg(long)]
+    #[arg(long, global = true)]
     host: Option<String>,
     /// Server port (default 8558).
-    #[arg(long)]
+    #[arg(long, global = true)]
     port: Option<u16>,
     /// Linux user (name or UID) to share.
     #[arg(long)]
@@ -29,23 +29,29 @@ struct Cli {
     #[arg(long)]
     local_sshd: Option<String>,
     /// CA certificate copied from the server.
-    #[arg(long)]
+    #[arg(long, global = true)]
     ca_cert: Option<PathBuf>,
     /// TLS server name embedded in the server certificate.
-    #[arg(long)]
+    #[arg(long, global = true)]
     server_name: Option<String>,
     /// Device id created by valley-server init/enroll.
-    #[arg(long)]
+    #[arg(long, global = true)]
     device_id: Option<String>,
     /// Device token (prefer --token-file).
-    #[arg(long)]
+    #[arg(long, global = true)]
     token: Option<String>,
     /// File containing the device token.
-    #[arg(long)]
+    #[arg(long, global = true)]
     token_file: Option<PathBuf>,
     /// TOML configuration file.
-    #[arg(long)]
+    #[arg(long, global = true)]
     config: Option<PathBuf>,
+    /// Device certificate used for mTLS, or output path for `enroll`.
+    #[arg(long, global = true)]
+    device_cert: Option<PathBuf>,
+    /// Device private key used for mTLS, or output path for `enroll`.
+    #[arg(long, global = true)]
+    device_key: Option<PathBuf>,
     /// Write connection details as JSON for automation.
     #[arg(long)]
     status_file: Option<PathBuf>,
@@ -59,11 +65,19 @@ struct Cli {
     #[arg(long)]
     allow_root: bool,
     /// Verbose logs.
-    #[arg(long)]
+    #[arg(long, global = true)]
     verbose: bool,
     /// Only warnings and errors.
-    #[arg(long)]
+    #[arg(long, global = true)]
     quiet: bool,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Request a device certificate using a one-time enrollment token.
+    Enroll,
 }
 
 #[tokio::main]
@@ -77,7 +91,7 @@ async fn main() {
 async fn real_main() -> Result<()> {
     let cli = Cli::parse();
     let mut config = if let Some(path) = &cli.config {
-        ClientConfig::load(path)?
+        ClientConfig::load_raw(path)?
     } else if cli.host.is_none() {
         interactive_config()?
     } else {
@@ -115,6 +129,12 @@ async fn real_main() -> Result<()> {
     if let Some(token_file) = &cli.token_file {
         config.auth.token_file = token_file.clone();
     }
+    if let Some(device_cert) = &cli.device_cert {
+        config.auth.device_cert = Some(device_cert.clone());
+    }
+    if let Some(device_key) = &cli.device_key {
+        config.auth.device_key = Some(device_key.clone());
+    }
     if cli.no_reconnect {
         config.reconnect.enabled = false;
     }
@@ -127,17 +147,39 @@ async fn real_main() -> Result<()> {
     if cli.quiet {
         config.logging.level = "warn".to_string();
     }
-    let local_user = user::resolve_user(&config.share.user)?;
-    if local_user.uid == 0 && !config.share.allow_root {
-        anyhow::bail!("refusing to share root (UID 0); pass --allow-root to override");
+    if matches!(cli.command, Some(Command::Enroll)) {
+        init_tracing(&config.logging.level);
+        install_crypto_provider();
+        let cert_path = config
+            .auth
+            .device_cert
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("device.pem"));
+        let key_path = config
+            .auth
+            .device_key
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("device-key.pem"));
+        return client::enroll(&config, cli.token.as_deref(), &cert_path, &key_path).await;
     }
-    if !user::is_login_shell(&local_user.shell) {
-        eprintln!(
-            "warning: {} uses non-login shell {}; interactive SSH may fail",
-            local_user.name, local_user.shell
-        );
+
+    if config.shares.is_empty() {
+        normalize_share(
+            &mut config.share,
+            cli.user.as_deref(),
+            cli.local_sshd.as_deref(),
+            cli.allow_root,
+        )?;
+    } else {
+        for share in &mut config.shares {
+            normalize_share(
+                share,
+                cli.user.as_deref(),
+                cli.local_sshd.as_deref(),
+                cli.allow_root,
+            )?;
+        }
     }
-    config.share.user = local_user.name;
     config.validate()?;
     init_tracing(&config.logging.level);
     install_crypto_provider();
@@ -158,6 +200,35 @@ async fn real_main() -> Result<()> {
         shutdown,
     )
     .await
+}
+
+fn normalize_share(
+    share: &mut valley_remote::config::ShareSection,
+    user_override: Option<&str>,
+    local_sshd_override: Option<&str>,
+    allow_root: bool,
+) -> Result<()> {
+    if let Some(user) = user_override {
+        share.user = user.to_string();
+    }
+    if let Some(local_sshd) = local_sshd_override {
+        share.local_sshd = local_sshd.to_string();
+    }
+    if allow_root {
+        share.allow_root = true;
+    }
+    let local_user = user::resolve_user(&share.user)?;
+    if local_user.uid == 0 && !share.allow_root {
+        anyhow::bail!("refusing to share root (UID 0); pass --allow-root to override");
+    }
+    if !user::is_login_shell(&local_user.shell) {
+        eprintln!(
+            "warning: {} uses non-login shell {}; interactive SSH may fail",
+            local_user.name, local_user.shell
+        );
+    }
+    share.user = local_user.name;
+    Ok(())
 }
 
 fn interactive_config() -> Result<ClientConfig> {

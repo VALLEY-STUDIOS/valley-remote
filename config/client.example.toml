@@ -7,12 +7,27 @@ ca_cert = "ca.pem"
 [auth]
 device_id = "device-default"
 token_file = "token"
+# device_cert = "device.pem"
+# device_key = "device-key.pem"
 
 [share]
 user = "reizon"
 local_sshd = "127.0.0.1:2222"
 name = "laptop"
 allow_root = false
+
+# Para múltiplos shares, remova [share] acima e use:
+# [[shares]]
+# user = "reizon"
+# local_sshd = "127.0.0.1:2222"
+# name = "laptop"
+# allow_root = false
+#
+# [[shares]]
+# user = "build"
+# local_sshd = "127.0.0.1:2223"
+# name = "builder"
+# allow_root = false
 
 [reconnect]
 enabled = true

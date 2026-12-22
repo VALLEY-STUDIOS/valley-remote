@@ -1,21 +1,24 @@
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use futures::StreamExt;
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, RwLock};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tokio_yamux::{Config as YamuxConfig, Session, StreamHandle};
 use tracing::{debug, info, warn};
 
+use crate::certs::generate_device_csr;
 use crate::config::ClientConfig;
 use crate::protocol::{
-    read_json_line, write_json_line, ClientMessage, ServerMessage, ShareInfo, ShareRequest,
-    StreamHeader, PROTOCOL_VERSION,
+    read_json_line, write_json_line, ClientMessage, EnrollRequest, EnrollResponse, ServerMessage,
+    ShareInfo, ShareRequest, StreamHeader, PROTOCOL_VERSION,
 };
-use crate::tls::build_client_tls;
+use crate::tls::{build_client_tls, build_enrollment_tls};
 use crate::util::{parse_host_port, read_trimmed, write_secure};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,15 +79,19 @@ async fn connect_once(
 ) -> Result<ConnectEnd> {
     let token = match token_override {
         Some(token) => token.to_string(),
-        None => read_trimmed(&config.auth.token_file).with_context(|| {
-            format!(
-                "failed to read token file {}; run valley-server enroll or pass --token",
-                config.auth.token_file.display()
-            )
-        })?,
+        None if config.auth.token_file.exists() => read_trimmed(&config.auth.token_file)
+            .with_context(|| {
+                format!(
+                    "failed to read token file {}; run valley-server enroll or pass --token",
+                    config.auth.token_file.display()
+                )
+            })?,
+        None => String::new(),
     };
-    if token.is_empty() {
-        anyhow::bail!("device token is empty");
+    if token.is_empty() && config.auth.device_cert.is_none() {
+        anyhow::bail!(
+            "no device credentials: configure auth.device_cert/auth.device_key or provide a token"
+        );
     }
 
     let (connector, server_name) = build_client_tls(config)?;
@@ -104,14 +111,15 @@ async fn connect_once(
 
     let mut connection = Session::new_client(tls, YamuxConfig::default());
     let mut control = connection.control();
-    let local_sshd = config.share.local_sshd.clone();
+    let routes = Arc::new(RwLock::new(HashMap::<String, String>::new()));
+    let connection_routes = routes.clone();
     let connection_task = tokio::spawn(async move {
         while let Some(stream) = connection.next().await {
             match stream {
                 Ok(stream) => {
-                    let local_sshd = local_sshd.clone();
+                    let routes = connection_routes.clone();
                     tokio::spawn(async move {
-                        if let Err(error) = handle_data_stream(stream, local_sshd).await {
+                        if let Err(error) = handle_data_stream(stream, routes).await {
                             debug!(%error, "data stream ended");
                         }
                     });
@@ -140,14 +148,27 @@ async fn connect_once(
         }
     });
 
+    let share_defs = config.effective_shares();
+    let local_sshd_by_ref = share_defs
+        .iter()
+        .enumerate()
+        .map(|(index, share)| (format!("share-{index}"), share.local_sshd.clone()))
+        .collect::<HashMap<_, _>>();
+    let requested_shares = share_defs
+        .iter()
+        .enumerate()
+        .map(|(index, share)| ShareRequest {
+            user: share.user.clone(),
+            name: share.name.clone(),
+            client_ref: format!("share-{index}"),
+        })
+        .collect::<Vec<_>>();
+
     let hello = ClientMessage::Hello {
         protocol: PROTOCOL_VERSION,
         device_id: config.auth.device_id.clone(),
         token,
-        shares: vec![ShareRequest {
-            user: config.share.user.clone(),
-            name: config.share.name.clone(),
-        }],
+        shares: requested_shares,
     };
     tx.send(hello)
         .await
@@ -159,11 +180,13 @@ async fn connect_once(
     )
     .await
     .context("server hello timeout")?;
-    let (server_version, shares) = match first {
+    let (server_version, shares, heartbeat_interval, heartbeat_timeout) = match first {
         Ok(ServerMessage::Hello {
             protocol,
             server_version,
             shares,
+            heartbeat_interval_secs,
+            heartbeat_timeout_secs,
         }) => {
             if protocol != PROTOCOL_VERSION {
                 anyhow::bail!(
@@ -172,7 +195,12 @@ async fn connect_once(
                     protocol
                 );
             }
-            (server_version, shares)
+            (
+                server_version,
+                shares,
+                heartbeat_interval_secs,
+                heartbeat_timeout_secs,
+            )
         }
         Ok(ServerMessage::Error { code, message }) => {
             anyhow::bail!("server rejected connection ({code}): {message}");
@@ -190,6 +218,20 @@ async fn connect_once(
     if shares.is_empty() {
         warn!("server did not create any share");
     }
+    {
+        let mut guard = routes.write().await;
+        for share in &shares {
+            if let Some(local_sshd) = local_sshd_by_ref.get(&share.client_ref) {
+                guard.insert(share.share_id.clone(), local_sshd.clone());
+            } else if local_sshd_by_ref.len() == 1 {
+                if let Some(local_sshd) = local_sshd_by_ref.values().next() {
+                    guard.insert(share.share_id.clone(), local_sshd.clone());
+                }
+            } else {
+                warn!(share_id = %share.share_id, client_ref = %share.client_ref, "no local sshd route for share");
+            }
+        }
+    }
     for share in &shares {
         println!(
             "[OK] Share {} for user {} on {}:{}",
@@ -202,7 +244,12 @@ async fn connect_once(
     }
 
     let heartbeat_tx = tx.clone();
-    let heartbeat_interval = config.heartbeat_interval_secs;
+    let heartbeat_interval = heartbeat_interval
+        .unwrap_or(config.heartbeat_interval_secs)
+        .max(1);
+    let heartbeat_timeout = heartbeat_timeout
+        .unwrap_or(config.heartbeat_interval_secs.saturating_mul(4).max(30))
+        .max(heartbeat_interval.saturating_add(1));
     let heartbeat_task = tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(heartbeat_interval));
         interval.tick().await;
@@ -220,8 +267,7 @@ async fn connect_once(
         }
     });
 
-    let read_timeout =
-        Duration::from_secs(config.heartbeat_interval_secs.saturating_mul(4).max(30));
+    let read_timeout = Duration::from_secs(heartbeat_timeout);
     let end = loop {
         match timeout(
             read_timeout,
@@ -257,12 +303,92 @@ async fn connect_once(
     Ok(end)
 }
 
-async fn handle_data_stream(mut stream: StreamHandle, local_sshd: String) -> Result<()> {
+pub async fn enroll(
+    config: &ClientConfig,
+    token_override: Option<&str>,
+    cert_path: &Path,
+    key_path: &Path,
+) -> Result<()> {
+    let token = match token_override {
+        Some(token) => token.to_string(),
+        None => read_trimmed(&config.auth.token_file).with_context(|| {
+            format!(
+                "failed to read enrollment token {}; pass --token",
+                config.auth.token_file.display()
+            )
+        })?,
+    };
+    if token.is_empty() {
+        anyhow::bail!("enrollment token is empty");
+    }
+    if config.auth.device_id.trim().is_empty() {
+        anyhow::bail!("device id must not be empty");
+    }
+
+    let (csr_pem, key_pem) = generate_device_csr(config.auth.device_id.trim())?;
+    let (connector, server_name) = build_enrollment_tls(config)?;
+    let tcp = TcpStream::connect((config.server.host.as_str(), config.server.port))
+        .await
+        .with_context(|| {
+            format!(
+                "failed to connect to {}:{}",
+                config.server.host, config.server.port
+            )
+        })?;
+    let mut tls = connector
+        .connect(server_name, tcp)
+        .await
+        .context("TLS handshake failed")?;
+    let request = EnrollRequest {
+        protocol: PROTOCOL_VERSION,
+        device_id: config.auth.device_id.trim().to_string(),
+        token,
+        csr_pem,
+    };
+    write_json_line(&mut tls, &request).await?;
+    let response = timeout(
+        Duration::from_secs(15),
+        read_json_line::<_, EnrollResponse>(&mut tls),
+    )
+    .await
+    .context("enrollment response timeout")?
+    .context("invalid enrollment response")?;
+    if !response.ok {
+        anyhow::bail!("enrollment failed: {}", response.message);
+    }
+    let cert_pem = response
+        .cert_pem
+        .as_deref()
+        .context("server did not return a device certificate")?;
+    write_secure(key_path, key_pem.as_bytes(), 0o600)?;
+    write_secure(cert_path, cert_pem.as_bytes(), 0o644)?;
+    println!(
+        "[OK] Device certificate issued for {}",
+        config.auth.device_id
+    );
+    println!("Certificate: {}", cert_path.display());
+    println!("Private key: {}", key_path.display());
+    if let Some(expires_at) = response.cert_expires_at_secs {
+        println!("Expires at epoch: {expires_at}");
+    }
+    Ok(())
+}
+
+async fn handle_data_stream(
+    mut stream: StreamHandle,
+    routes: Arc<RwLock<HashMap<String, String>>>,
+) -> Result<()> {
     let header: StreamHeader = read_json_line(&mut stream).await?;
     let share_id = match header {
         StreamHeader::Data { share_id } => share_id,
         StreamHeader::Control => anyhow::bail!("unexpected control header on data stream"),
     };
+    let local_sshd = routes
+        .read()
+        .await
+        .get(&share_id)
+        .cloned()
+        .with_context(|| format!("no local sshd route for share {share_id}"))?;
     let (host, port) = parse_host_port(&local_sshd)?;
     let mut tcp = TcpStream::connect((host.as_str(), port))
         .await

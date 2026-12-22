@@ -18,12 +18,21 @@ max_shares_per_client = 4
 max_connections_per_share = 10
 allow_public_gateway = false
 allow_root = false
+allow_token_auth = true
+enrollment_token_ttl_secs = 86400
+device_cert_validity_days = 365
+max_connection_attempts_per_ip_per_minute = 60
 
 [tls]
 ca_cert = "ca.pem"
 server_cert = "server.pem"
 server_key = "server-key.pem"
 server_name = "valley-server"
+
+[metrics]
+enabled = true
+bind = "127.0.0.1"
+port = 9090
 
 [logging]
 level = "info"

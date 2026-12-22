@@ -110,6 +110,9 @@ allow_root = false
 [tls]
 server_name = "valley-server"
 
+[metrics]
+enabled = false
+
 [logging]
 level = "debug"
 EOF
