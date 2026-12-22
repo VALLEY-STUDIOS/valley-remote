@@ -1,0 +1,15 @@
+[Unit]
+Description=Valley isolated OpenSSH server
+Documentation=https://github.com/Valley-Studios/valley-remote
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/sshd -D -f /etc/valley/sshd_config
+Restart=on-failure
+RestartSec=2
+RuntimeDirectory=valley-sshd
+RuntimeDirectoryMode=0700
+
+[Install]
+WantedBy=multi-user.target

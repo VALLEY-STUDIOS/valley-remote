@@ -1,0 +1,36 @@
+[Unit]
+Description=Valley Remote Server
+Documentation=https://github.com/Valley-Studios/valley-remote
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=valley
+Group=valley
+ExecStart=/usr/local/bin/valley-server --config /etc/valley/server.toml run
+Restart=on-failure
+RestartSec=2
+UMask=0077
+LimitNOFILE=65536
+
+StateDirectory=valley
+ConfigurationDirectory=valley
+RuntimeDirectory=valley
+RuntimeDirectoryMode=0700
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

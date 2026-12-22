@@ -1,0 +1,25 @@
+[server]
+host = "203.0.113.10"
+port = 8558
+server_name = "valley-server"
+ca_cert = "ca.pem"
+
+[auth]
+device_id = "device-default"
+token_file = "token"
+
+[share]
+user = "reizon"
+local_sshd = "127.0.0.1:2222"
+name = "laptop"
+allow_root = false
+
+[reconnect]
+enabled = true
+initial_backoff_ms = 500
+max_backoff_ms = 30000
+
+heartbeat_interval_secs = 15
+
+[logging]
+level = "info"

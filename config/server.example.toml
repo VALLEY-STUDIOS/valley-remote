@@ -1,0 +1,29 @@
+[server]
+bind = "0.0.0.0"
+port = 8558
+
+[gateway]
+bind = "127.0.0.1"
+port_start = 20000
+port_end = 20100
+
+[state]
+dir = "/var/lib/valley"
+
+[security]
+heartbeat_interval_secs = 15
+heartbeat_timeout_secs = 60
+max_clients = 100
+max_shares_per_client = 4
+max_connections_per_share = 10
+allow_public_gateway = false
+allow_root = false
+
+[tls]
+ca_cert = "ca.pem"
+server_cert = "server.pem"
+server_key = "server-key.pem"
+server_name = "valley-server"
+
+[logging]
+level = "info"

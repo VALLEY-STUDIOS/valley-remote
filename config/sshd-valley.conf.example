@@ -1,0 +1,23 @@
+# /etc/valley/sshd_config
+# Instância isolada do OpenSSH para o Valley Remote.
+# Rode com: /usr/sbin/sshd -D -f /etc/valley/sshd_config
+
+Port 2222
+ListenAddress 127.0.0.1
+
+HostKey /etc/valley/ssh/ssh_host_ed25519_key
+PidFile /run/valley-sshd/sshd.pid
+AuthorizedKeysFile /etc/valley/ssh/authorized_keys
+
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+UsePAM no
+PermitRootLogin no
+StrictModes no
+
+# Troque pelo usuário Linux compartilhado.
+AllowUsers reizon
+
+Subsystem sftp internal-sftp
+LogLevel VERBOSE
