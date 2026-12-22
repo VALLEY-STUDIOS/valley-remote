@@ -162,6 +162,16 @@ jobs:
               echo "sha256sum -c SHA256SUMS"
               echo '```'
               echo
+              echo "## Mudanças"
+              echo
+              previous_tag=$(git describe --tags --abbrev=0 "${RELEASE_TAG}^" 2>/dev/null || true)
+              if [[ -n "$previous_tag" ]]; then
+                  git log --no-merges --reverse --pretty=format:"- %s" "$previous_tag..$RELEASE_TAG"
+                  echo
+              else
+                  echo "- Primeira release."
+              fi
+              echo
               echo "> As notas abaixo são geradas automaticamente a partir dos commits desde a release anterior."
           } > release-notes.md
           cat release-notes.md
