@@ -1,38 +1,38 @@
-[server]
+# Valley Remote v3 server configuration
+#
+# Public listeners are authenticated and encrypted: the tunnel uses TLS 1.3
+# plus OPAQUE, and the gateway uses SSH password authentication with the Valley
+# credential for an (ID, Linux account) pair.
+
+[tunnel]
 bind = "0.0.0.0"
 port = 8558
 
 [gateway]
-bind = "127.0.0.1"
-port_start = 20000
-port_end = 20100
+bind = "0.0.0.0"
+port = 8888
 
 [state]
-dir = "/var/lib/valley"
+dir = "/var/lib/valley/server"
 
 [security]
-heartbeat_interval_secs = 15
-heartbeat_timeout_secs = 60
-max_clients = 100
-max_shares_per_client = 4
-max_connections_per_share = 10
-allow_public_gateway = false
+heartbeat_interval_secs = 10
+heartbeat_timeout_secs = 20
+authorization_days = 60
 allow_root = false
-allow_token_auth = true
-enrollment_token_ttl_secs = 86400
-device_cert_validity_days = 365
-max_connection_attempts_per_ip_per_minute = 60
+max_clients = 100
+max_auth_attempts_per_ip_per_minute = 30
+max_gateway_auth_attempts_per_account_per_minute = 10
 
-[tls]
-ca_cert = "ca.pem"
-server_cert = "server.pem"
-server_key = "server-key.pem"
-server_name = "valley-server"
+# Optional files used by `valley-server init`. They are never embedded in the
+# state database or printed by the service.
+# shared_password_file = "/etc/valley/shared-password"
+# admin_password_file = "/etc/valley/admin-password"
 
-[metrics]
-enabled = true
-bind = "127.0.0.1"
-port = 9090
+[vault]
+# Optional local vault password file for the administrative UI. This is not
+# the shared tunnel password and is never sent to clients.
+# password_file = "/etc/valley/vault-password"
 
 [logging]
 level = "info"

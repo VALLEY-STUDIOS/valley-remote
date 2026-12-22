@@ -1,6 +1,6 @@
 [package]
 name = "valley-remote"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"
@@ -17,12 +17,22 @@ path = "src/bin/valley-client.rs"
 
 [dependencies]
 anyhow = "1"
+argon2 = "0.5"
 base64 = "0.22"
+bytes = "1"
+chacha20poly1305 = "0.10"
 clap = { version = "4", features = ["derive"] }
+ed25519-dalek = { version = "2", features = ["rand_core"] }
 futures = "0.3"
 hex = "0.4"
+hkdf = "0.12"
+opaque-ke = { version = "=4.0.0", features = ["argon2", "std"] }
 rand = "0.8"
+rand10 = { package = "rand", version = "0.10", features = ["sys_rng"] }
 rcgen = { version = "0.13", features = ["pem", "x509-parser"] }
+rpassword = "7"
+rusqlite = { version = "0.32", features = ["bundled"] }
+russh = { version = "0.63.1", default-features = false, features = ["ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rustls-pemfile = "2"
 serde = { version = "1", features = ["derive"] }
@@ -37,6 +47,7 @@ toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 time = "0.3"
+zeroize = "1"
 
 [dev-dependencies]
 tempfile = "3"

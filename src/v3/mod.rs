@@ -1,0 +1,20 @@
+pub mod admin;
+pub mod auth;
+pub mod client;
+pub mod config;
+pub mod crypto;
+pub mod framing;
+pub mod gateway;
+pub mod ids;
+pub mod opaque;
+pub mod runtime;
+pub mod server;
+pub mod state;
+pub mod store;
+pub mod tls;
+pub mod vault;
+pub mod wire;
+
+pub const PROTOCOL_VERSION: u32 = 3;
+pub const ALPN: &[u8] = b"valley-remote/3";
+pub const SERVER_IDENTIFIER: &[u8] = b"valley-remote-v3-server";

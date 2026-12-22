@@ -11,7 +11,7 @@ struct Entry {
 pub struct RateLimiter {
     limit: u64,
     window: Duration,
-    entries: Mutex<HashMap<IpAddr, Entry>>,
+    entries: Mutex<HashMap<String, Entry>>,
 }
 
 impl RateLimiter {
@@ -24,10 +24,14 @@ impl RateLimiter {
     }
 
     pub fn check(&self, ip: IpAddr) -> bool {
-        self.check_at(ip, Instant::now())
+        self.check_at(&ip.to_string(), Instant::now())
     }
 
-    fn check_at(&self, ip: IpAddr, now: Instant) -> bool {
+    pub fn check_key(&self, key: &str) -> bool {
+        self.check_at(key, Instant::now())
+    }
+
+    fn check_at(&self, key: &str, now: Instant) -> bool {
         if self.limit == 0 {
             return true;
         }
@@ -38,7 +42,7 @@ impl RateLimiter {
         if entries.len() > 4096 {
             entries.retain(|_, entry| now.duration_since(entry.started) <= self.window);
         }
-        let entry = entries.entry(ip).or_insert_with(|| Entry {
+        let entry = entries.entry(key.to_string()).or_insert_with(|| Entry {
             started: now,
             count: 0,
         });
@@ -61,7 +65,7 @@ mod tests {
     #[test]
     fn enforces_per_ip_window() {
         let limiter = RateLimiter::new(2, Duration::from_secs(60));
-        let ip = "127.0.0.1".parse().unwrap();
+        let ip = "127.0.0.1";
         let now = Instant::now();
         assert!(limiter.check_at(ip, now));
         assert!(limiter.check_at(ip, now));
@@ -76,5 +80,15 @@ mod tests {
         for _ in 0..1000 {
             assert!(limiter.check(ip));
         }
+    }
+
+    #[test]
+    fn limits_arbitrary_account_keys() {
+        let limiter = RateLimiter::new(2, Duration::from_secs(60));
+        let now = Instant::now();
+        assert!(limiter.check_at("ABCD_alice", now));
+        assert!(limiter.check_at("ABCD_alice", now));
+        assert!(!limiter.check_at("ABCD_alice", now));
+        assert!(limiter.check_at("ABCD_bob", now));
     }
 }

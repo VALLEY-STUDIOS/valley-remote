@@ -1,83 +1,61 @@
-use std::io::{self, Write};
-use std::path::PathBuf;
+use std::io::{self, IsTerminal, Write};
+use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
+use zeroize::Zeroizing;
 
-use valley_remote::client;
-use valley_remote::config::ClientConfig;
-use valley_remote::tls::install_crypto_provider;
-use valley_remote::user;
-use valley_remote::util::{parse_host_port, write_secure};
-use valley_remote::VERSION;
+use valley_remote::util::{ensure_dir, read_trimmed};
+use valley_remote::v3::config::{ClientConfig, ClientStateSection, ShareAccount};
+use valley_remote::v3::state::PamUsers;
+use valley_remote::v3::{client, tls};
+use valley_remote::{user, VERSION};
 
 #[derive(Debug, Parser)]
-#[command(name = "valley-client", version = VERSION, about = "Valley Remote client")]
+#[command(name = "valley-client", version = VERSION, about = "Valley Remote v3 client")]
 struct Cli {
-    /// Server host, optionally with :port.
+    #[arg(long, global = true, default_value = "/etc/valley/client.toml")]
+    config: PathBuf,
     #[arg(long, global = true)]
     host: Option<String>,
-    /// Server port (default 8558).
     #[arg(long, global = true)]
     port: Option<u16>,
-    /// Linux user (name or UID) to share.
-    #[arg(long)]
-    user: Option<String>,
-    /// Local sshd address, for example 127.0.0.1:22.
-    #[arg(long)]
-    local_sshd: Option<String>,
-    /// CA certificate copied from the server.
     #[arg(long, global = true)]
-    ca_cert: Option<PathBuf>,
-    /// TLS server name embedded in the server certificate.
+    state_dir: Option<PathBuf>,
+    #[arg(long = "account", global = true)]
+    accounts: Vec<String>,
     #[arg(long, global = true)]
-    server_name: Option<String>,
-    /// Device id created by valley-server init/enroll.
-    #[arg(long, global = true)]
-    device_id: Option<String>,
-    /// Device token (prefer --token-file).
-    #[arg(long, global = true)]
-    token: Option<String>,
-    /// File containing the device token.
-    #[arg(long, global = true)]
-    token_file: Option<PathBuf>,
-    /// TOML configuration file.
-    #[arg(long, global = true)]
-    config: Option<PathBuf>,
-    /// Device certificate used for mTLS, or output path for `enroll`.
-    #[arg(long, global = true)]
-    device_cert: Option<PathBuf>,
-    /// Device private key used for mTLS, or output path for `enroll`.
-    #[arg(long, global = true)]
-    device_key: Option<PathBuf>,
-    /// Write connection details as JSON for automation.
-    #[arg(long)]
-    status_file: Option<PathBuf>,
-    /// Disable automatic reconnect.
-    #[arg(long)]
-    no_reconnect: bool,
-    /// Exit after the first tunnel closes.
-    #[arg(long)]
-    once: bool,
-    /// Allow sharing the root user.
-    #[arg(long)]
     allow_root: bool,
-    /// Verbose logs.
     #[arg(long, global = true)]
-    verbose: bool,
-    /// Only warnings and errors.
+    local_sshd: Option<String>,
     #[arg(long, global = true)]
-    quiet: bool,
+    pam_state_file: Option<PathBuf>,
+    #[arg(long, global = true)]
+    password_file: Option<PathBuf>,
+    #[arg(long, global = true)]
+    password_stdin: bool,
+    #[arg(long, global = true)]
+    sshd_host_key_fingerprint: Option<String>,
+    #[arg(long, global = true)]
+    log_level: Option<String>,
+    #[arg(long, global = true)]
+    once: bool,
     #[command(subcommand)]
     command: Option<Command>,
 }
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Request a device certificate using a one-time enrollment token.
-    Enroll,
+    /// Internal helper used by the Valley PAM module. Reads the password from stdin.
+    #[command(hide = true)]
+    PamCheck {
+        #[arg(long)]
+        user: String,
+        #[arg(long)]
+        state_file: PathBuf,
+    },
 }
 
 #[tokio::main]
@@ -90,99 +68,48 @@ async fn main() {
 
 async fn real_main() -> Result<()> {
     let cli = Cli::parse();
-    let mut config = if let Some(path) = &cli.config {
-        ClientConfig::load_raw(path)?
-    } else if cli.host.is_none() {
-        interactive_config()?
-    } else {
-        ClientConfig::default()
-    };
+    if let Some(Command::PamCheck { user, state_file }) = cli.command {
+        return pam_check(&user, &state_file);
+    }
+    tls::install_crypto_provider();
 
-    if let Some(host) = &cli.host {
-        if host.parse::<std::net::IpAddr>().is_ok() {
-            config.server.host = host.clone();
-        } else if let Ok((host, port)) = parse_host_port(host) {
-            config.server.host = host;
-            config.server.port = port;
-        } else {
-            config.server.host = host.clone();
-        }
+    let mut config = load_config(&cli)?;
+    let has_config = cli.config.exists();
+    let mut password = read_password_source(&cli, config.state.password_file.as_deref())?;
+    if !has_config && cli.accounts.is_empty() && io::stdin().is_terminal() {
+        password = Some(wizard(&mut config)?);
+        config.write(&cli.config)?;
     }
-    if let Some(port) = cli.port {
-        config.server.port = port;
-    }
-    if let Some(user) = &cli.user {
-        config.share.user = user.clone();
-    }
-    if let Some(local_sshd) = &cli.local_sshd {
-        config.share.local_sshd = local_sshd.clone();
-    }
-    if let Some(ca_cert) = &cli.ca_cert {
-        config.server.ca_cert = ca_cert.clone();
-    }
-    if let Some(server_name) = &cli.server_name {
-        config.server.server_name = server_name.clone();
-    }
-    if let Some(device_id) = &cli.device_id {
-        config.auth.device_id = device_id.clone();
-    }
-    if let Some(token_file) = &cli.token_file {
-        config.auth.token_file = token_file.clone();
-    }
-    if let Some(device_cert) = &cli.device_cert {
-        config.auth.device_cert = Some(device_cert.clone());
-    }
-    if let Some(device_key) = &cli.device_key {
-        config.auth.device_key = Some(device_key.clone());
-    }
-    if cli.no_reconnect {
-        config.reconnect.enabled = false;
-    }
-    if cli.allow_root {
-        config.share.allow_root = true;
-    }
-    if cli.verbose {
-        config.logging.level = "debug".to_string();
-    }
-    if cli.quiet {
-        config.logging.level = "warn".to_string();
-    }
-    if matches!(cli.command, Some(Command::Enroll)) {
-        init_tracing(&config.logging.level);
-        install_crypto_provider();
-        let cert_path = config
-            .auth
-            .device_cert
-            .clone()
-            .unwrap_or_else(|| PathBuf::from("device.pem"));
-        let key_path = config
-            .auth
-            .device_key
-            .clone()
-            .unwrap_or_else(|| PathBuf::from("device-key.pem"));
-        return client::enroll(&config, cli.token.as_deref(), &cert_path, &key_path).await;
-    }
-
     if config.shares.is_empty() {
-        normalize_share(
-            &mut config.share,
-            cli.user.as_deref(),
-            cli.local_sshd.as_deref(),
-            cli.allow_root,
-        )?;
-    } else {
-        for share in &mut config.shares {
-            normalize_share(
-                share,
-                cli.user.as_deref(),
-                cli.local_sshd.as_deref(),
-                cli.allow_root,
-            )?;
-        }
+        anyhow::bail!(
+            "no Linux accounts selected; pass --account <user> or create {} with `valley-client` interactively",
+            cli.config.display()
+        );
     }
     config.validate()?;
-    init_tracing(&config.logging.level);
-    install_crypto_provider();
+    init_tracing(cli.log_level.as_deref().unwrap_or(&config.logging.level));
+
+    if password.is_none() {
+        let state_path = config.state_path();
+        let needs_password = if state_path.exists() {
+            let state = valley_remote::v3::state::ClientState::load(&state_path)?;
+            !state.is_valid(valley_remote::v3::state::now_unix())
+        } else {
+            true
+        };
+        if needs_password {
+            if io::stdin().is_terminal() {
+                password = Some(Zeroizing::new(
+                    rpassword::prompt_password("Valley shared password: ")
+                        .context("read shared password")?,
+                ));
+            } else {
+                anyhow::bail!(
+                    "no valid authorization state; provide --password-file or --password-stdin (never a literal argument)"
+                );
+            }
+        }
+    }
 
     let shutdown = CancellationToken::new();
     let signal = shutdown.clone();
@@ -191,77 +118,166 @@ async fn real_main() -> Result<()> {
             signal.cancel();
         }
     });
-
-    client::run(
-        config,
-        cli.token,
-        cli.status_file.as_deref(),
-        cli.once,
-        shutdown,
-    )
-    .await
+    client::run(config, password, shutdown, cli.once).await
 }
 
-fn normalize_share(
-    share: &mut valley_remote::config::ShareSection,
-    user_override: Option<&str>,
-    local_sshd_override: Option<&str>,
-    allow_root: bool,
-) -> Result<()> {
-    if let Some(user) = user_override {
-        share.user = user.to_string();
+fn load_config(cli: &Cli) -> Result<ClientConfig> {
+    let mut config = ClientConfig::load_or_default(&cli.config)?;
+    if let Some(host) = &cli.host {
+        config.server.host = host.clone();
     }
-    if let Some(local_sshd) = local_sshd_override {
-        share.local_sshd = local_sshd.to_string();
+    if let Some(port) = cli.port {
+        config.server.port = port;
     }
-    if allow_root {
-        share.allow_root = true;
+    if let Some(dir) = &cli.state_dir {
+        config.state = ClientStateSection {
+            dir: dir.clone(),
+            ..config.state.clone()
+        };
     }
-    let local_user = user::resolve_user(&share.user)?;
-    if local_user.uid == 0 && !share.allow_root {
-        anyhow::bail!("refusing to share root (UID 0); pass --allow-root to override");
+    if let Some(fingerprint) = &cli.sshd_host_key_fingerprint {
+        config.sshd_host_key_fingerprint = Some(fingerprint.clone());
     }
-    if !user::is_login_shell(&local_user.shell) {
-        eprintln!(
-            "warning: {} uses non-login shell {}; interactive SSH may fail",
-            local_user.name, local_user.shell
+    if let Some(local_sshd) = &cli.local_sshd {
+        if config.shares.is_empty() {
+            config.shares.push(ShareAccount::new(
+                std::env::var("USER").unwrap_or_else(|_| "nobody".to_string()),
+            ));
+        }
+        for share in &mut config.shares {
+            share.local_sshd = local_sshd.clone();
+        }
+    }
+    if let Some(path) = &cli.pam_state_file {
+        config.pam.state_file = path.clone();
+    }
+    if !cli.accounts.is_empty() {
+        config.shares = cli
+            .accounts
+            .iter()
+            .map(|account| ShareAccount {
+                user: account.clone(),
+                allow_root: cli.allow_root && account == "root",
+                local_sshd: cli
+                    .local_sshd
+                    .clone()
+                    .unwrap_or_else(valley_remote::v3::config::default_local_sshd),
+            })
+            .collect();
+    }
+    if cli.allow_root {
+        for share in &mut config.shares {
+            if share.user == "root" {
+                share.allow_root = true;
+            }
+        }
+    }
+    if let Some(level) = &cli.log_level {
+        config.logging.level = level.clone();
+    }
+    Ok(config)
+}
+
+fn read_password_source(
+    cli: &Cli,
+    configured_path: Option<&Path>,
+) -> Result<Option<Zeroizing<String>>> {
+    if cli.password_stdin {
+        let mut value = String::new();
+        io::stdin().read_line(&mut value)?;
+        let value = value.trim_end_matches(['\r', '\n']).to_string();
+        if value.is_empty() {
+            anyhow::bail!("shared password from stdin is empty");
+        }
+        return Ok(Some(Zeroizing::new(value)));
+    }
+    if let Some(path) = cli.password_file.as_deref().or(configured_path) {
+        check_secret_permissions(path)?;
+        let value = read_trimmed(path)?;
+        if value.is_empty() {
+            anyhow::bail!("shared password file {} is empty", path.display());
+        }
+        return Ok(Some(Zeroizing::new(value)));
+    }
+    Ok(None)
+}
+
+fn check_secret_permissions(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let metadata = std::fs::metadata(path)
+        .with_context(|| format!("read password file metadata {}", path.display()))?;
+    if metadata.permissions().mode() & 0o077 != 0 {
+        anyhow::bail!(
+            "password file {} must not be readable by group or others",
+            path.display()
         );
     }
-    share.user = local_user.name;
     Ok(())
 }
 
-fn interactive_config() -> Result<ClientConfig> {
-    println!("╔════════════════════════════════════════╗");
-    println!("║             VALLEY REMOTE              ║");
-    println!("║          Reverse SSH Gateway           ║");
-    println!("╚════════════════════════════════════════╝");
-
-    let host = prompt_required("Server host: ")?;
-    let port = prompt_default("Server port", "8558")?.parse::<u16>()?;
-    let user = prompt_default("Linux user to share", &current_user())?;
-    let device_id = prompt_default("Device ID", "device-default")?;
-    let token_file = PathBuf::from(prompt_default("Token file", "token")?);
-    let ca_cert = PathBuf::from(prompt_default("CA certificate", "ca.pem")?);
-    let local_sshd = prompt_default("Local sshd address", "127.0.0.1:22")?;
-
-    let mut config = ClientConfig::default();
-    config.server.host = host;
-    config.server.port = port;
-    config.share.user = user;
-    config.auth.device_id = device_id;
-    config.auth.token_file = token_file.clone();
-    config.server.ca_cert = ca_cert;
-    config.share.local_sshd = local_sshd;
-
-    if !token_file.exists() {
-        println!("Token file {} does not exist.", token_file.display());
-        let token = prompt_required("Device token (input is visible): ")?;
-        write_secure(&token_file, format!("{token}\n").as_bytes(), 0o600)?;
-        println!("[OK] Token saved to {}", token_file.display());
+fn wizard(config: &mut ClientConfig) -> Result<Zeroizing<String>> {
+    println!("Valley Remote v3 - Client setup");
+    config.server.host = prompt_required("Server host or IP: ")?;
+    config.server.port = prompt_default("Tunnel port", &config.server.port.to_string())?.parse()?;
+    let password = rpassword::prompt_password("Valley shared password: ")?;
+    let confirmation = rpassword::prompt_password("Confirm shared password: ")?;
+    if password != confirmation {
+        anyhow::bail!("shared passwords do not match");
     }
-    config.validate()?;
-    Ok(config)
+    let state = prompt_default("State directory", &config.state.dir.display().to_string())?;
+    config.state = ClientStateSection {
+        dir: PathBuf::from(state),
+        ..config.state.clone()
+    };
+    ensure_dir(&config.state.dir, 0o700)?;
+    config.shares = choose_accounts()?;
+    Ok(Zeroizing::new(password))
+}
+
+fn choose_accounts() -> Result<Vec<ShareAccount>> {
+    let users = user::list_users()?;
+    let candidates = users
+        .iter()
+        .filter(|account| user::is_login_shell(&account.shell) && account.uid != 0)
+        .collect::<Vec<_>>();
+    println!("Linux accounts available to share:");
+    for (index, account) in candidates.iter().enumerate() {
+        println!("  {}) {} (uid {})", index + 1, account.name, account.uid);
+    }
+    println!("  0) root (requires explicit authorization)");
+    let selection = prompt_required("Select accounts by number, separated by commas: ")?;
+    let mut shares = Vec::new();
+    for item in selection.split(',') {
+        let index = item.trim().parse::<usize>()?;
+        if index == 0 {
+            if !prompt_yes_no("Explicitly authorize root for this Client?", false)? {
+                continue;
+            }
+            shares.push(ShareAccount {
+                user: "root".to_string(),
+                allow_root: true,
+                local_sshd: valley_remote::v3::config::default_local_sshd(),
+            });
+        } else if let Some(account) = candidates.get(index - 1) {
+            shares.push(ShareAccount::new(account.name.clone()));
+        }
+    }
+    if shares.is_empty() {
+        anyhow::bail!("no accounts selected");
+    }
+    Ok(shares)
+}
+
+fn pam_check(user: &str, state_file: &Path) -> Result<()> {
+    let mut password = String::new();
+    io::stdin().read_line(&mut password)?;
+    let password = password.trim_end_matches(['\r', '\n']);
+    let pam = PamUsers::load(state_file)?;
+    if pam.authenticate(user, password) {
+        Ok(())
+    } else {
+        std::process::exit(1);
+    }
 }
 
 fn prompt_required(label: &str) -> Result<String> {
@@ -283,15 +299,24 @@ fn prompt_default(label: &str, default: &str) -> Result<String> {
     let mut value = String::new();
     io::stdin().read_line(&mut value)?;
     let value = value.trim();
-    if value.is_empty() {
-        Ok(default.to_string())
+    Ok(if value.is_empty() {
+        default.to_string()
     } else {
-        Ok(value.to_string())
-    }
+        value.to_string()
+    })
 }
 
-fn current_user() -> String {
-    std::env::var("USER").unwrap_or_else(|_| "nobody".to_string())
+fn prompt_yes_no(label: &str, default: bool) -> Result<bool> {
+    let hint = if default { "Y/n" } else { "y/N" };
+    print!("{label} [{hint}]: ");
+    io::stdout().flush()?;
+    let mut value = String::new();
+    io::stdin().read_line(&mut value)?;
+    Ok(match value.trim().to_ascii_lowercase().as_str() {
+        "y" | "yes" => true,
+        "n" | "no" => false,
+        _ => default,
+    })
 }
 
 fn init_tracing(level: &str) {

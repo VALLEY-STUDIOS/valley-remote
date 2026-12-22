@@ -10,5 +10,6 @@ pub mod server;
 pub mod tls;
 pub mod user;
 pub mod util;
+pub mod v3;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

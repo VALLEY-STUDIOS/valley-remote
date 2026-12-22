@@ -1,23 +1,27 @@
 # /etc/valley/sshd_config
-# Instância isolada do OpenSSH para o Valley Remote.
-# Rode com: /usr/sbin/sshd -D -f /etc/valley/sshd_config
+# Dedicated OpenSSH instance used only as the Valley backend sshd.
+#
+# Install the Valley PAM stack as a bind mount over /etc/pam.d/sshd for this
+# service only. Do not replace the host's normal /etc/pam.d/sshd.
 
 Port 2222
 ListenAddress 127.0.0.1
 
 HostKey /etc/valley/ssh/ssh_host_ed25519_key
 PidFile /run/valley-sshd/sshd.pid
-AuthorizedKeysFile /etc/valley/ssh/authorized_keys
+AuthorizedKeysFile none
 
-PasswordAuthentication no
+PasswordAuthentication yes
+PubkeyAuthentication no
 KbdInteractiveAuthentication no
-PubkeyAuthentication yes
-UsePAM no
-PermitRootLogin no
+UsePAM yes
+PermitRootLogin yes
+AuthenticationMethods password
+MaxAuthTries 3
 StrictModes yes
+UseDNS no
 
-# Troque pelo usuário Linux compartilhado.
-AllowUsers reizon
-
+# The Valley PAM module decides which (ID, account) credentials are valid.
+AllowUsers *
 Subsystem sftp internal-sftp
 LogLevel VERBOSE

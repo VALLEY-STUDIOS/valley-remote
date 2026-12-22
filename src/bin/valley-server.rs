@@ -1,56 +1,56 @@
-use std::path::PathBuf;
+use std::io::{self, IsTerminal, Write};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
-use valley_remote::config::ServerConfig;
-use valley_remote::control;
-use valley_remote::protocol::{ControlRequest, ControlResponse};
-use valley_remote::server;
-use valley_remote::tls::install_crypto_provider;
+use valley_remote::util::{ensure_dir, read_trimmed};
+use valley_remote::v3::config::{ServerConfig, ServerSecuritySection, ServerStateSection};
+use valley_remote::v3::{admin, server, tls};
 use valley_remote::VERSION;
 
 #[derive(Debug, Parser)]
-#[command(name = "valley-server", version = VERSION, about = "Valley Remote server")]
+#[command(name = "valley-server", version = VERSION, about = "Valley Remote v3 server")]
 struct Cli {
-    #[arg(long, default_value = "valley-server.toml", global = true)]
+    #[arg(long, global = true, default_value = "/etc/valley/server.toml")]
     config: PathBuf,
+    #[arg(long, global = true)]
+    bind: Option<String>,
+    #[arg(long, global = true)]
+    port: Option<u16>,
+    #[arg(long, global = true)]
+    gateway_bind: Option<String>,
+    #[arg(long, global = true)]
+    gateway_port: Option<u16>,
+    #[arg(long, global = true)]
+    state_dir: Option<PathBuf>,
+    #[arg(long, global = true)]
+    log_level: Option<String>,
+    #[arg(long, global = true)]
+    allow_root: bool,
+    #[arg(long, global = true)]
+    view_users: bool,
     #[command(subcommand)]
     command: Option<Command>,
 }
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Create the CA, server certificate, config and first device token.
+    /// Initialize state, OPAQUE registration, vault, TLS certificate and SSH host key.
     Init {
         #[arg(long)]
-        device_id: Option<String>,
+        shared_password_file: Option<PathBuf>,
         #[arg(long)]
-        force: bool,
+        admin_password_file: Option<PathBuf>,
+        #[arg(long)]
+        rotate_shared_password: bool,
     },
-    /// Run the server in the foreground.
+    /// Run the tunnel listener, SSH gateway and local control socket.
     Run,
-    /// Show server status through the control socket.
-    Status,
-    /// List active shares.
-    Connections,
-    /// Print Prometheus metrics from the running server.
-    Metrics,
-    /// Revoke one share by id.
-    Revoke { id: String },
-    /// Stop a running server through the control socket.
-    Stop,
-    /// Create an additional device token.
-    Enroll {
-        #[arg(long)]
-        device_id: Option<String>,
-    },
-    /// List enrolled devices.
-    Devices,
-    /// Revoke an enrolled device by id.
-    RevokeDevice { id: String },
+    /// Open the local terminal administration UI.
+    ViewUsers,
     /// Print the version.
     Version,
 }
@@ -64,34 +64,93 @@ async fn main() {
 }
 
 async fn real_main() -> Result<()> {
-    let cli = Cli::parse();
-    let command = cli.command.unwrap_or(Command::Run);
+    let mut cli = Cli::parse();
+    tls::install_crypto_provider();
+
+    if cli.view_users || matches!(cli.command, Some(Command::ViewUsers)) {
+        let config = load_config(&cli)?;
+        init_tracing(cli.log_level.as_deref().unwrap_or(&config.logging.level));
+        return admin::run_ui(&config.control_socket_path()).await;
+    }
+
+    let command = cli.command.take().unwrap_or_else(|| {
+        if cli.config.exists() {
+            Command::Run
+        } else if io::stdin().is_terminal() {
+            Command::Init {
+                shared_password_file: None,
+                admin_password_file: None,
+                rotate_shared_password: false,
+            }
+        } else {
+            Command::Run
+        }
+    });
     match command {
-        Command::Init { device_id, force } => {
-            let config = ServerConfig::load_or_default(&cli.config)?;
-            let outcome = server::init(&cli.config, config, device_id, force).await?;
-            println!("[OK] Server initialized");
-            println!("Config: {}", outcome.config_path.display());
-            println!("CA certificate: {}", outcome.ca_cert.display());
-            println!("CA fingerprint: {}", outcome.ca_fingerprint);
-            if let Some(token) = outcome.token {
-                println!("Device ID: {}", outcome.device_id);
-                println!("Device token (shown once): {token}");
-                println!("Copy the CA certificate to the client over a trusted channel.");
-            } else {
-                println!("Devices file already existed; use `enroll` to create a new token.");
+        Command::Version => {
+            println!("{VERSION}");
+            Ok(())
+        }
+        Command::Init {
+            shared_password_file,
+            admin_password_file,
+            rotate_shared_password,
+        } => {
+            let mut config = load_config(&cli)?;
+            config.validate()?;
+            if !cli.config.exists() && io::stdin().is_terminal() {
+                wizard(&mut config)?;
+            }
+            config.write(&cli.config)?;
+            let shared_password = read_optional_secret(
+                shared_password_file
+                    .as_deref()
+                    .or(config.security.shared_password_file.as_deref()),
+            )?;
+            let admin_password = read_optional_secret(
+                admin_password_file
+                    .as_deref()
+                    .or(config.security.admin_password_file.as_deref())
+                    .or(config.vault.password_file.as_deref()),
+            )?;
+            let outcome = server::init(
+                &config,
+                shared_password,
+                admin_password,
+                rotate_shared_password,
+            )?;
+            println!("[OK] Valley Server v3 initialized");
+            println!("Config: {}", cli.config.display());
+            println!("State: {}", config.state.dir.display());
+            if let Some(password) = outcome.shared_password {
+                println!("Shared password (shown once): {password}");
+            }
+            if let Some(password) = outcome.admin_password {
+                println!("Admin vault password (shown once): {password}");
+            }
+            println!(
+                "Gateway SSH host key: {}",
+                config.gateway_host_key_path().display()
+            );
+            println!(
+                "TLS fingerprint: {}",
+                tls::fingerprint_from_pem(&std::fs::read_to_string(config.tls_cert_path())?)?.hex
+            );
+            if !outcome.created_state {
+                println!("Existing state was preserved.");
             }
             Ok(())
         }
         Command::Run => {
-            let config = ServerConfig::load(&cli.config).with_context(|| {
-                format!(
-                    "failed to load {}; run `valley-server init` first",
+            let config = load_config(&cli)?;
+            config.validate()?;
+            init_tracing(cli.log_level.as_deref().unwrap_or(&config.logging.level));
+            if !config.database_path().exists() {
+                anyhow::bail!(
+                    "state is not initialized; run `valley-server --config {} init` first",
                     cli.config.display()
-                )
-            })?;
-            init_tracing(&config.logging.level);
-            install_crypto_provider();
+                );
+            }
             let shutdown = CancellationToken::new();
             let signal = shutdown.clone();
             tokio::spawn(async move {
@@ -101,145 +160,100 @@ async fn real_main() -> Result<()> {
             });
             server::run(config, shutdown).await
         }
-        Command::Status => {
-            let config = ServerConfig::load(&cli.config)?;
-            let response =
-                control::request(&config.control_socket(), &ControlRequest::Status).await?;
-            match response {
-                ControlResponse::Status {
-                    version,
-                    uptime_secs,
-                    active_clients,
-                    active_shares,
-                } => {
-                    println!("Valley Server {version}");
-                    println!("Uptime: {uptime_secs}s");
-                    println!("Active clients: {active_clients}");
-                    println!("Active shares: {active_shares}");
-                    Ok(())
-                }
-                other => anyhow::bail!("unexpected control response: {other:?}"),
-            }
-        }
-        Command::Connections => {
-            let config = ServerConfig::load(&cli.config)?;
-            let response =
-                control::request(&config.control_socket(), &ControlRequest::Connections).await?;
-            match response {
-                ControlResponse::Connections { shares } => {
-                    if shares.is_empty() {
-                        println!("No active shares.");
-                    } else {
-                        println!(
-                            "{:<40} {:<16} {:<12} {:<20}",
-                            "ID", "USER", "PORT", "STATUS"
-                        );
-                        for share in shares {
-                            println!(
-                                "{:<40} {:<16} {:<12} {:<20}",
-                                share.share_id, share.user, share.gateway_port, share.status
-                            );
-                        }
-                    }
-                    Ok(())
-                }
-                other => anyhow::bail!("unexpected control response: {other:?}"),
-            }
-        }
-        Command::Metrics => {
-            let config = ServerConfig::load(&cli.config)?;
-            let response =
-                control::request(&config.control_socket(), &ControlRequest::Metrics).await?;
-            match response {
-                ControlResponse::Metrics { text } => {
-                    print!("{text}");
-                    Ok(())
-                }
-                other => anyhow::bail!("unexpected control response: {other:?}"),
-            }
-        }
-        Command::Revoke { id } => {
-            let config = ServerConfig::load(&cli.config)?;
-            let response =
-                control::request(&config.control_socket(), &ControlRequest::Revoke { id }).await?;
-            print_control_response(response)
-        }
-        Command::Stop => {
-            let config = ServerConfig::load(&cli.config)?;
-            let response =
-                control::request(&config.control_socket(), &ControlRequest::Stop).await?;
-            print_control_response(response)
-        }
-        Command::Enroll { device_id } => {
-            let config = ServerConfig::load(&cli.config)?;
-            let (device_id, token) = server::enroll(&config, device_id).await?;
-            println!("Device ID: {device_id}");
-            println!("Enrollment token (shown once): {token}");
-            println!(
-                "Token TTL: {} seconds",
-                config.security.enrollment_token_ttl_secs
-            );
-            println!(
-                "On the client: valley-client enroll --host {} --port {} --device-id {} --token <token> --ca-cert ca.pem",
-                config.server.bind, config.server.port, device_id
-            );
-            Ok(())
-        }
-        Command::Devices => {
-            let config = ServerConfig::load(&cli.config)?;
-            let devices = server::list_devices(&config).await?;
-            if devices.is_empty() {
-                println!("No enrolled devices.");
-            } else {
-                println!(
-                    "{:<32} {:<20} {:<18} {:<18}",
-                    "ID", "CREATED_AT_EPOCH", "AUTH", "CERT_EXPIRES_AT"
-                );
-                for device in devices {
-                    let auth = if device.cert_fingerprint.is_some() {
-                        "mtls"
-                    } else if device.enrollment_only {
-                        "enrollment"
-                    } else {
-                        "token"
-                    };
-                    let expires = device
-                        .cert_expires_at_secs
-                        .map(|value| value.to_string())
-                        .unwrap_or_else(|| "-".to_string());
-                    println!(
-                        "{:<32} {:<20} {:<18} {:<18}",
-                        device.id, device.created_at_secs, auth, expires
-                    );
-                }
-            }
-            Ok(())
-        }
-        Command::RevokeDevice { id } => {
-            let config = ServerConfig::load(&cli.config)?;
-            if server::revoke_device(&config, &id).await? {
-                println!("revoked device {id}");
-                Ok(())
-            } else {
-                anyhow::bail!("device {id} not found")
-            }
-        }
-        Command::Version => {
-            println!("valley-server {VERSION}");
-            Ok(())
-        }
+        Command::ViewUsers => unreachable!(),
     }
 }
 
-fn print_control_response(response: ControlResponse) -> Result<()> {
-    match response {
-        ControlResponse::Ok { message } => {
-            println!("{message}");
-            Ok(())
-        }
-        ControlResponse::Error { message } => anyhow::bail!("{message}"),
-        other => anyhow::bail!("unexpected control response: {other:?}"),
+fn load_config(cli: &Cli) -> Result<ServerConfig> {
+    let mut config = ServerConfig::load_or_default(&cli.config)?;
+    if let Some(bind) = &cli.bind {
+        config.tunnel.bind = bind.clone();
     }
+    if let Some(port) = cli.port {
+        config.tunnel.port = port;
+    }
+    if let Some(bind) = &cli.gateway_bind {
+        config.gateway.bind = bind.clone();
+    }
+    if let Some(port) = cli.gateway_port {
+        config.gateway.port = port;
+    }
+    if let Some(dir) = &cli.state_dir {
+        config.state = ServerStateSection { dir: dir.clone() };
+    }
+    if cli.allow_root {
+        config.security.allow_root = true;
+    }
+    if let Some(level) = &cli.log_level {
+        config.logging.level = level.clone();
+    }
+    Ok(config)
+}
+
+fn wizard(config: &mut ServerConfig) -> Result<()> {
+    println!("Valley Remote v3 - Server setup");
+    println!("Press Enter to accept the default in brackets.");
+    config.tunnel.bind = prompt_default("Tunnel bind", &config.tunnel.bind)?;
+    config.tunnel.port = prompt_default("Tunnel port", &config.tunnel.port.to_string())?.parse()?;
+    config.gateway.bind = prompt_default("Gateway bind", &config.gateway.bind)?;
+    config.gateway.port =
+        prompt_default("Gateway SSH port", &config.gateway.port.to_string())?.parse()?;
+    let state = prompt_default("State directory", &config.state.dir.display().to_string())?;
+    config.state = ServerStateSection {
+        dir: PathBuf::from(state),
+    };
+    if prompt_yes_no("Allow explicit root sharing on this server?", false)? {
+        config.security = ServerSecuritySection {
+            allow_root: true,
+            ..config.security.clone()
+        };
+    }
+    ensure_dir(&config.state.dir, 0o700)?;
+    println!("Shared and admin passwords will be generated and shown once unless password files are supplied.");
+    Ok(())
+}
+
+fn read_optional_secret(path: Option<&Path>) -> Result<Option<String>> {
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    let metadata = std::fs::metadata(path)
+        .with_context(|| format!("read password file metadata {}", path.display()))?;
+    use std::os::unix::fs::PermissionsExt;
+    if metadata.permissions().mode() & 0o077 != 0 {
+        anyhow::bail!(
+            "password file {} must not be readable by group or others",
+            path.display()
+        );
+    }
+    Ok(Some(read_trimmed(path)?))
+}
+
+fn prompt_default(label: &str, default: &str) -> Result<String> {
+    print!("{label} [{default}]: ");
+    io::stdout().flush()?;
+    let mut value = String::new();
+    io::stdin().read_line(&mut value)?;
+    let value = value.trim();
+    Ok(if value.is_empty() {
+        default.to_string()
+    } else {
+        value.to_string()
+    })
+}
+
+fn prompt_yes_no(label: &str, default: bool) -> Result<bool> {
+    let hint = if default { "Y/n" } else { "y/N" };
+    print!("{label} [{hint}]: ");
+    io::stdout().flush()?;
+    let mut value = String::new();
+    io::stdin().read_line(&mut value)?;
+    let value = value.trim().to_ascii_lowercase();
+    Ok(match value.as_str() {
+        "y" | "yes" => true,
+        "n" | "no" => false,
+        _ => default,
+    })
 }
 
 fn init_tracing(level: &str) {

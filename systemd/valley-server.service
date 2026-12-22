@@ -1,6 +1,6 @@
 [Unit]
-Description=Valley Remote Server
-Documentation=https://github.com/Valley-Studios/valley-remote
+Description=Valley Remote v3 Server
+Documentation=https://github.com/VALLEY-STUDIOS/valley-remote
 After=network-online.target
 Wants=network-online.target
 
@@ -15,9 +15,11 @@ UMask=0077
 LimitNOFILE=65536
 
 StateDirectory=valley
+StateDirectoryMode=0700
 ConfigurationDirectory=valley
 RuntimeDirectory=valley
 RuntimeDirectoryMode=0700
+ReadWritePaths=/var/lib/valley /run/valley
 
 NoNewPrivileges=true
 ProtectSystem=strict

@@ -1,6 +1,6 @@
 [Unit]
-Description=Valley Remote Client
-Documentation=https://github.com/Valley-Studios/valley-remote
+Description=Valley Remote v3 Client
+Documentation=https://github.com/VALLEY-STUDIOS/valley-remote
 After=network-online.target
 Wants=network-online.target
 
@@ -14,8 +14,10 @@ RestartSec=2
 UMask=0077
 LimitNOFILE=65536
 
-StateDirectory=valley-client
+StateDirectory=valley
+StateDirectoryMode=0700
 ConfigurationDirectory=valley
+ReadWritePaths=/var/lib/valley
 
 NoNewPrivileges=true
 ProtectSystem=strict

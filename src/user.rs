@@ -14,6 +14,11 @@ pub fn resolve_user(value: &str) -> Result<LocalUser> {
     parse_passwd(&passwd, value).with_context(|| format!("Linux user {value} was not found"))
 }
 
+pub fn list_users() -> Result<Vec<LocalUser>> {
+    let passwd = fs::read_to_string("/etc/passwd").context("failed to read /etc/passwd")?;
+    Ok(parse_passwd_all(&passwd))
+}
+
 pub fn is_login_shell(shell: &str) -> bool {
     !(shell.ends_with("/nologin") || shell.ends_with("/false"))
 }
@@ -36,6 +41,24 @@ fn parse_passwd(content: &str, value: &str) -> Option<LocalUser> {
         }
     }
     None
+}
+
+fn parse_passwd_all(content: &str) -> Vec<LocalUser> {
+    content
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split(':').collect();
+            if fields.len() < 7 {
+                return None;
+            }
+            let uid = fields[2].parse::<u32>().ok()?;
+            Some(LocalUser {
+                name: fields[0].to_string(),
+                uid,
+                shell: fields[6].to_string(),
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -1,0 +1,5 @@
+# /etc/pam.d/valley-sshd
+# Only the Valley PAM module is allowed. There is intentionally no pam_unix fallback.
+auth required pam_valley.so helper=/usr/local/libexec/valley-pam-check state=/var/lib/valley/pam/users.json
+account required pam_permit.so
+session required pam_permit.so

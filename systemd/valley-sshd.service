@@ -1,15 +1,27 @@
 [Unit]
-Description=Valley isolated OpenSSH server
-Documentation=https://github.com/Valley-Studios/valley-remote
+Description=Valley isolated OpenSSH backend
+Documentation=https://github.com/VALLEY-STUDIOS/valley-remote
 After=network.target
+ConditionPathExists=/etc/valley/sshd_config
+ConditionPathExists=/etc/valley/pam.d/valley-sshd
 
 [Service]
 Type=simple
+ExecStartPre=/usr/sbin/sshd -t -f /etc/valley/sshd_config
 ExecStart=/usr/sbin/sshd -D -f /etc/valley/sshd_config
 Restart=on-failure
 RestartSec=2
 RuntimeDirectory=valley-sshd
 RuntimeDirectoryMode=0700
+
+# Keep the host's normal /etc/pam.d/sshd untouched. The bind mount exists only
+# in this service's mount namespace and makes OpenSSH load the Valley-only PAM
+# stack for the dedicated backend.
+BindPaths=/etc/valley/pam.d/valley-sshd:/etc/pam.d/sshd
+PrivateTmp=true
+ProtectHome=read-only
+ProtectSystem=strict
+ReadWritePaths=/run/valley-sshd
 
 [Install]
 WantedBy=multi-user.target

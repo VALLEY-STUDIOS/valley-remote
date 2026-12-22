@@ -141,7 +141,7 @@ jobs:
           {
               echo "## Downloads"
               echo
-              echo "Pacotes Linux prontos para uso. Todos incluem \`valley-server\`, \`valley-client\`, exemplos de configuração e units systemd."
+              echo "Pacotes Linux v3 prontos para uso. Todos incluem \`valley-server\`, \`valley-client\`, fontes do PAM Valley, exemplos de configuração, units systemd e o script E2E v3."
               echo
               echo "| Plataforma | Arquivo |"
               echo "|---|---|"

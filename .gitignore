@@ -1,4 +1,5 @@
 /target
+pam/*.so
 *.pem
 *.key
 *.log

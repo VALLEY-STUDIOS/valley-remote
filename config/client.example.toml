@@ -1,40 +1,52 @@
+# Valley Remote v3 client configuration
+#
+# The first pairing needs only the server address, the tunnel port and the
+# shared password. See `state.password_file` below for a protected file-based
+# password source. Never put a password directly in this TOML file.
+
 [server]
+# Use a DNS name or IP address. The server certificate is pinned with TOFU on
+# the first connection and the pinned fingerprint is stored in the state file.
 host = "203.0.113.10"
 port = 8558
-server_name = "valley-server"
-ca_cert = "ca.pem"
 
-[auth]
-device_id = "device-default"
-token_file = "token"
-# device_cert = "device.pem"
-# device_key = "device-key.pem"
+[state]
+dir = "/var/lib/valley/client"
+# Optional fallback for the first pairing only. The file must be mode 0600 or
+# stricter and is never copied into the state or logs.
+# password_file = "/etc/valley/shared-password"
 
-[share]
-user = "reizon"
-local_sshd = "127.0.0.1:2222"
-name = "laptop"
-allow_root = false
-
-# Para múltiplos shares, remova [share] acima e use:
-# [[shares]]
-# user = "reizon"
-# local_sshd = "127.0.0.1:2222"
-# name = "laptop"
-# allow_root = false
-#
-# [[shares]]
-# user = "build"
-# local_sshd = "127.0.0.1:2223"
-# name = "builder"
-# allow_root = false
+[pam]
+# The PAM helper reads only password verifiers from this file.
+state_file = "/var/lib/valley/pam/users.json"
 
 [reconnect]
 enabled = true
 initial_backoff_ms = 500
 max_backoff_ms = 30000
 
-heartbeat_interval_secs = 15
-
 [logging]
 level = "info"
+
+# Optional pin for the dedicated Valley sshd on this client. If omitted, the
+# first backend SSH session pins the host key in the client state and refuses
+# later changes. Set this when you want to provision the pin explicitly.
+# sshd_host_key_fingerprint = "SHA256:..."
+
+[[shares]]
+user = "reizon"
+allow_root = false
+local_sshd = "127.0.0.1:2222"
+
+[[shares]]
+user = "build"
+allow_root = false
+local_sshd = "127.0.0.1:2222"
+
+# Root is refused by default. To share it, both the client and server must
+# explicitly opt in:
+#
+# [[shares]]
+# user = "root"
+# allow_root = true
+# local_sshd = "127.0.0.1:2222"
