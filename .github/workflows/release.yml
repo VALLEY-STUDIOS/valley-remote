@@ -1,0 +1,25 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release
+      - run: sha256sum target/release/valley-server target/release/valley-client > SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            target/release/valley-server
+            target/release/valley-client
+            SHA256SUMS
