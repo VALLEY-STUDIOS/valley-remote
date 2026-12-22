@@ -9,6 +9,36 @@ Status: **v0.2**. Inclui mTLS, enrollment de uso único, múltiplos shares,
 heartbeat negociado, métricas Prometheus, rate limit por IP e autorização
 explícita de root.
 
+## Releases e downloads
+
+Cada tag `vX.Y.Z` publica uma release em
+<https://github.com/VALLEY-STUDIOS/valley-remote/releases>. A página mostra as
+versões, os arquivos para download, checksums e o que mudou em cada uma.
+
+Assets publicados:
+
+- `valley-remote-vX.Y.Z-linux-x86_64.tar.gz` (glibc, x86_64);
+- `valley-remote-vX.Y.Z-linux-x86_64-musl.tar.gz` (estático, x86_64);
+- `valley-remote-vX.Y.Z-linux-aarch64.tar.gz` (glibc, ARM64);
+- `valley-remote-vX.Y.Z-linux-aarch64-musl.tar.gz` (estático, ARM64);
+- `SHA256SUMS` para verificar todos os pacotes.
+
+Cada pacote inclui `valley-server`, `valley-client`, `README.md`, `LICENSE`,
+`config/` e `systemd/`. A seção "What's Changed" é gerada automaticamente a
+partir dos commits desde a release anterior.
+
+Para publicar uma versão:
+
+```bash
+# Atualize version em Cargo.toml e faça commit
+git tag -a v0.2.0 -m "Valley Remote v0.2.0"
+git push origin v0.2.0
+```
+
+O workflow valida que a tag coincide com `version` no `Cargo.toml`, compila,
+empacota, gera os checksums e cria a release. Tags com sufixo, como
+`v0.3.0-rc.1`, são publicadas como pré-release.
+
 ## Server e Client no mesmo repositório
 
 Sim. O projeto é um único crate Rust com dois binários:
@@ -585,7 +615,8 @@ Cobertura:
 - Rate limit é por IP; Clients atrás do mesmo NAT compartilham a cota.
 - O listener de métricas não tem autenticação própria.
 - O Client não instala/configura o `sshd` automaticamente.
-- Sem ARM64/ARMv7/i686, Windows, macOS ou Android testados.
+- ARM64 Linux é compilado nas releases, mas a cobertura E2E atual é x86_64.
+- Sem ARMv7/i686, Windows, macOS ou Android.
 - Sem QUIC, TUI ou CA SSH de curta duração.
 
 ## Roadmap
