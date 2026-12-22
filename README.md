@@ -117,6 +117,9 @@ sudo install -m 600 -o root -g root client.pub /etc/valley/ssh/authorized_keys
 Copie o CA do Server por um canal confiável e rode:
 
 ```bash
+printf '%s\n' '<token-do-init>' > token
+chmod 600 token
+
 valley-client \
   --host 203.0.113.10 \
   --port 8558 \
@@ -124,7 +127,7 @@ valley-client \
   --local-sshd 127.0.0.1:2222 \
   --ca-cert ./ca.pem \
   --device-id device-default \
-  --token '<token-do-init>'
+  --token-file ./token
 ```
 
 O Client imprime algo como:
@@ -140,6 +143,14 @@ Na VPS:
 
 ```bash
 ssh -p 22100 reizon@127.0.0.1
+```
+
+Para comandos administrativos quando o Server roda como `valley`:
+
+```bash
+sudo -u valley valley-server --config /etc/valley/server.toml status
+sudo -u valley valley-server --config /etc/valley/server.toml connections
+sudo -u valley valley-server --config /etc/valley/server.toml revoke <share-id>
 ```
 
 O gateway escuta apenas em loopback por padrão. Para acessar de outra máquina,

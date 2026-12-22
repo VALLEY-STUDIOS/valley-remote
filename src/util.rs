@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -9,7 +9,10 @@ pub fn ensure_dir(path: &Path, mode: u32) -> Result<()> {
     if path.as_os_str().is_empty() {
         return Ok(());
     }
-    fs::create_dir_all(path)
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(mode)
+        .create(path)
         .with_context(|| format!("failed to create directory {}", path.display()))?;
     fs::set_permissions(path, fs::Permissions::from_mode(mode))
         .with_context(|| format!("failed to set permissions on {}", path.display()))?;
@@ -24,7 +27,12 @@ pub fn write_secure(path: &Path, data: &[u8], mode: u32) -> Result<()> {
     }
     let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
     {
-        let mut file = fs::File::create(&tmp)
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(mode)
+            .open(&tmp)
             .with_context(|| format!("failed to create {}", tmp.display()))?;
         file.write_all(data)
             .with_context(|| format!("failed to write {}", tmp.display()))?;

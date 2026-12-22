@@ -541,6 +541,9 @@ async fn register_share(
     if user.is_empty() {
         anyhow::bail!("share user must not be empty");
     }
+    if user.len() > 64 {
+        anyhow::bail!("share user is too long");
+    }
     if user == "root" && !state.config.security.allow_root {
         anyhow::bail!("sharing root is disabled on this server");
     }
@@ -553,6 +556,9 @@ async fn register_share(
     } else {
         request.name.trim().to_string()
     };
+    if name.len() > 64 {
+        anyhow::bail!("share name is too long");
+    }
     let info = ShareInfo {
         share_id: share_id.clone(),
         user: user.to_string(),

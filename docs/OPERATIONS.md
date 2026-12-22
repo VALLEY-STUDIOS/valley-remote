@@ -55,6 +55,15 @@ sudo journalctl -u valley-server -f
 `valley-server status`, `connections`, `revoke` e `stop` funcionam via Unix
 socket e podem ser usados com o serviço rodando.
 
+Com o serviço rodando como `valley`, use `sudo -u valley` para acessar o socket
+0600:
+
+```bash
+sudo -u valley valley-server --config /etc/valley/server.toml status
+sudo -u valley valley-server --config /etc/valley/server.toml connections
+sudo -u valley valley-server --config /etc/valley/server.toml revoke <share-id>
+```
+
 ## Backup
 
 Backup do Server:

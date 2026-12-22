@@ -14,7 +14,7 @@ KbdInteractiveAuthentication no
 PubkeyAuthentication yes
 UsePAM no
 PermitRootLogin no
-StrictModes no
+StrictModes yes
 
 # Troque pelo usuário Linux compartilhado.
 AllowUsers reizon
